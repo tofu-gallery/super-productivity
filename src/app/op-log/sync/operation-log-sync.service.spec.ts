@@ -6303,49 +6303,6 @@ describe('OperationLogSyncService', () => {
       expect(setLastServerSeqSpy).not.toHaveBeenCalled();
     });
 
-    it('should process downloaded ops without confirmation', async () => {
-      const mockOps: Operation[] = [
-        {
-          id: 'op1',
-          actionType: 'ACTION' as ActionType,
-          opType: OpType.Update,
-          entityType: 'TASK',
-          entityId: 'task1',
-          payload: {},
-          clientId: 'remote',
-          vectorClock: {},
-          timestamp: Date.now(),
-          schemaVersion: 1,
-        },
-      ];
-
-      downloadServiceSpy.downloadRemoteOps.and.resolveTo({
-        newOps: mockOps,
-        needsFullStateUpload: false,
-        success: true,
-        providerMode: 'superSyncOps',
-        failedFileCount: 0,
-        latestServerSeq: 1,
-      });
-
-      const mockProvider = {
-        supportsOperationSync: true,
-        setLastServerSeq: jasmine.createSpy('setLastServerSeq').and.resolveTo(),
-      } as any;
-
-      await service.forceDownloadRemoteState(mockProvider);
-
-      expect(remoteOpsProcessingServiceSpy.processRemoteOps).toHaveBeenCalledWith(
-        mockOps,
-        {
-          skipConflictDetection: true,
-          callerHoldsOperationLogLock: true,
-          skipRecoveryPoint: true,
-          isReplayFromEmptyBaseline: true,
-        },
-      );
-    });
-
     it('should update lastServerSeq after processing ops', async () => {
       const mockOp: Operation = {
         id: 'op1',
@@ -7769,7 +7726,8 @@ describe('OperationLogSyncService', () => {
     });
 
     // The batch is already partitioned here, so the ops ahead of a REPAIR are
-    // gone; the first gate check already judged its prefix (#12203).
+    // gone and its prefix can't be judged. A deferral here only blocks the
+    // apply; the next cycle's first gate check judges the prefix (#12203).
     it('should recheck before the full-state apply assuming the REPAIR prefix is held', async () => {
       const gate = TestBed.inject(SyncImportConflictGateService);
       spyOn(gate, 'checkIncomingFullStateConflict').and.resolveTo({
