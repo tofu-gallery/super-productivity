@@ -553,9 +553,72 @@ describe('AddTaskBarComponent', () => {
           task,
           day: '2024-05-20',
           isAddToTop: false,
+          isIndirectDateChange: true,
         }),
       );
       expect(mockTaskService.moveToCurrentWorkContext).not.toHaveBeenCalled();
+    });
+
+    for (const isNewTask of [true, false]) {
+      it(`plans the ${isNewTask ? 'new' : 'existing'} task of a picked issue for the planner day (#12810)`, async () => {
+        fixture.componentRef.setInput('planForDay', '2024-05-20');
+        fixture.detectChanges();
+        const task = {
+          id: 'task-1',
+          title: 'Fix login',
+        } as Partial<TaskCopy> as TaskCopy;
+        mockTaskService.getByIdOnce$.and.returnValue(of(task));
+        mockAddTaskBarIssueSearchService.addTaskFromExistingTaskOrIssue.and.resolveTo({
+          taskId: 'task-1',
+          isNewTask,
+        });
+        const emitSpy = spyOn(component.afterTaskAdd, 'emit');
+
+        await component.onTaskSuggestionSelected({
+          title: 'Fix login',
+          issueType: 'GITHUB',
+          issueProviderId: 'provider-1',
+          issueData: { id: '43' },
+        } as AddTaskSuggestion);
+
+        expect(mockStore.dispatch).toHaveBeenCalledWith(
+          PlannerActions.planTaskForDay({
+            task,
+            day: '2024-05-20',
+            isAddToTop: true,
+            isIndirectDateChange: true,
+          }),
+        );
+        expect(emitSpy).toHaveBeenCalledOnceWith({
+          taskId: 'task-1',
+          isAddToBottom: false,
+          isNewTask,
+        });
+      });
+    }
+
+    it('keeps the time a picked task already has on the planner day', async () => {
+      const START_OF_DAY = 4 * 60 * 60 * 1000;
+      mockDateService.getStartOfNextDayDiffMs.and.returnValue(START_OF_DAY);
+      fixture.componentRef.setInput('planForDay', '2024-05-20');
+      fixture.detectChanges();
+      const pick = async (dueWithTime: number): Promise<void> => {
+        mockTaskService.getByIdOnce$.and.returnValue(
+          of({ id: 'task-1', dueWithTime } as Partial<TaskCopy> as TaskCopy),
+        );
+        await component.onTaskSuggestionSelected({
+          title: 'Fix login',
+          taskId: 'task-1',
+        } as AddTaskSuggestion);
+      };
+
+      await pick(new Date(2024, 4, 20, 15).getTime());
+      // the night still belongs to the day before it
+      await pick(new Date(2024, 4, 21, 2).getTime());
+      expect(mockStore.dispatch).not.toHaveBeenCalled();
+
+      await pick(new Date(2024, 4, 21, 15).getTime());
+      expect(mockStore.dispatch).toHaveBeenCalledTimes(1);
     });
 
     it('moves a backlog task picked in a project to its regular list (#10838)', async () => {
@@ -1246,8 +1309,9 @@ describe('AddTaskBarComponent', () => {
     });
 
     [
-      { time: '14:30', startHour: 0, expected: new Date(2026, 5, 15, 14, 30) },
-      { time: '02:30', startHour: 4, expected: new Date(2026, 5, 16, 2, 30) },
+      // far ahead: a time that already passed gets no reminder
+      { time: '14:30', startHour: 0, expected: new Date(2050, 5, 15, 14, 30) },
+      { time: '02:30', startHour: 4, expected: new Date(2050, 5, 16, 2, 30) },
     ].forEach(({ time, startHour, expected }) => {
       it(`saves a ${time} deadline and reminder when the day starts at ${startHour}:00`, async () => {
         mockDateService.getStartOfNextDayDiffMs.and.returnValue(
@@ -1257,7 +1321,7 @@ describe('AddTaskBarComponent', () => {
 
         component.stateService.updateInputTxt('Dentist appointment');
         component.stateService.updateCleanText('Dentist appointment');
-        component.stateService.updateDeadline('2026-06-15', time);
+        component.stateService.updateDeadline('2050-06-15', time);
         component.stateService.updateDeadlineRemindOption(TaskReminderOptionId.AtStart);
 
         await component.addTask();
@@ -1267,6 +1331,22 @@ describe('AddTaskBarComponent', () => {
         expect(taskData.deadlineWithTime).toBe(expected.getTime());
         expect(taskData.deadlineRemindAt).toBe(expected.getTime());
       });
+    });
+
+    it('saves a past deadline time without a reminder (#12434)', async () => {
+      mockTaskService.add.and.returnValue('task-1');
+
+      component.stateService.updateInputTxt('Dentist appointment');
+      component.stateService.updateCleanText('Dentist appointment');
+      component.stateService.updateDeadline('2020-06-15', '14:30');
+      component.stateService.updateDeadlineRemindOption(TaskReminderOptionId.AtStart);
+
+      await component.addTask();
+
+      const taskData = mockTaskService.add.calls.mostRecent()
+        .args[2] as Partial<TaskCopy>;
+      expect(taskData.deadlineWithTime).toBe(new Date(2020, 5, 15, 14, 30).getTime());
+      expect(taskData.deadlineRemindAt).toBeUndefined();
     });
 
     it('should pass the trimmed note text as notes when a note is entered', async () => {

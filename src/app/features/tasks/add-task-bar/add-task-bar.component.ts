@@ -84,9 +84,10 @@ import { ShortSyntaxSegment, splitTextByRanges } from '../short-syntax-ranges';
 import { AddTaskBarActionsComponent } from './add-task-bar-actions/add-task-bar-actions.component';
 import { MarkdownPasteService } from '../markdown-paste.service';
 import { dateStrToUtcDate } from '../../../util/date-str-to-utc-date';
+import { getDbDateStrWithOffset } from '../../../util/get-db-date-str';
 import { isValidSplitTime } from '../../../util/is-valid-split-time';
 import { getRepeatDueWithTime } from '../../task-repeat-cfg/store/get-repeat-due-with-time.util';
-import { remindOptionToMilliseconds } from '../util/remind-option-to-milliseconds';
+import { getRemindAtForPickedTime } from '../util/remind-option-to-milliseconds';
 import { getNewTagsConfirmData } from '../util/get-new-tags-confirm';
 import { unique } from '../../../util/unique';
 import { TaskRepeatCfgService } from '../../task-repeat-cfg/task-repeat-cfg.service';
@@ -705,7 +706,7 @@ export class AddTaskBarComponent implements AfterViewInit, OnInit, OnDestroy {
             state.deadlineRemindOption &&
             state.deadlineRemindOption !== TaskReminderOptionId.DoNotRemind
           ) {
-            taskData.deadlineRemindAt = remindOptionToMilliseconds(
+            taskData.deadlineRemindAt = getRemindAtForPickedTime(
               deadlineTimestamp,
               state.deadlineRemindOption,
             );
@@ -888,6 +889,7 @@ export class AddTaskBarComponent implements AfterViewInit, OnInit, OnDestroy {
     }, 100);
 
     let taskId: string | undefined;
+    let isNewTask = false;
 
     const planForDay = this.planForDay();
     let didPlanForDay = false;
@@ -947,11 +949,13 @@ export class AddTaskBarComponent implements AfterViewInit, OnInit, OnDestroy {
 
       taskId = suggestion.taskId;
     } else if (suggestion.issueType && suggestion.issueData) {
-      taskId = await this._addTaskBarIssueSearchService.addTaskFromExistingTaskOrIssue(
-        suggestion,
-        this.isAddToBacklog(),
-        true,
-      );
+      const added =
+        await this._addTaskBarIssueSearchService.addTaskFromExistingTaskOrIssue(
+          suggestion,
+          this.isAddToBacklog(),
+        );
+      taskId = added?.taskId;
+      isNewTask = !!added?.isNewTask;
     }
 
     if (taskId && planForDay && !didPlanForDay) {
@@ -963,7 +967,7 @@ export class AddTaskBarComponent implements AfterViewInit, OnInit, OnDestroy {
       this.afterTaskAdd.emit({
         taskId,
         isAddToBottom: false,
-        isNewTask: !suggestion.taskId,
+        isNewTask,
       });
     }
 
@@ -1246,12 +1250,24 @@ export class AddTaskBarComponent implements AfterViewInit, OnInit, OnDestroy {
       Log.error('Unable to load task for planning', taskId);
       return;
     }
+    // Planning a task for the day would take the time it already has there.
+    if (
+      task.dueWithTime &&
+      getDbDateStrWithOffset(
+        task.dueWithTime,
+        this._dateService.getStartOfNextDayDiffMs(),
+      ) === planForDay
+    ) {
+      return;
+    }
 
     this._store.dispatch(
       PlannerActions.planTaskForDay({
         task,
         day: planForDay,
         isAddToTop: !this.isAddToBottom(),
+        // the day this bar belongs to, like a move there
+        isIndirectDateChange: true,
       }),
     );
   }
